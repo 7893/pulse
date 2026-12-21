@@ -8,21 +8,23 @@
   },
   "scripts": {
     "configure": "node scripts/configure.ts",
-    "dev": "wrangler dev",
+    "dev": "npm run build:client && wrangler dev",
     "types": "wrangler types types/worker-configuration.d.ts",
-    "check": "npm run types -- --check && tsc --noEmit",
-    "test": "node --test --test-isolation=none tests/*.test.ts",
-    "build": "wrangler deploy --dry-run --outdir dist",
-    "bootstrap": "npm run configure && wrangler deploy --secrets-file .secrets.local.json",
+    "build:client": "tsc -p tsconfig.client.json",
+    "check": "npm run types -- --check && tsc --noEmit && tsc -p tsconfig.client.json --noEmit",
+    "test": "npm run build:client && node --test --test-isolation=none tests/*.test.ts",
+    "build": "npm run build:client && wrangler deploy --dry-run --outdir dist",
+    "deploy": "npm run build:client && wrangler deploy",
+    "bootstrap": "npm run build:client && npm run configure && wrangler deploy --secrets-file .secrets.local.json",
     "secrets:update": "npm run configure && wrangler secret bulk .secrets.local.json"
   },
   "dependencies": {
-    "mysql2": "^3.24.6"
+    "mysql2": "^3.27.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
+    "@types/node": "^26.6.12",
     "smol-toml": "^1.9.1",
-    "typescript": "^7.0.2",
-    "wrangler": "^4.166.0"
+    "typescript": "^7.1.2",
+    "wrangler": "^4.176.1"
   }
 }

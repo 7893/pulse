@@ -1,6 +1,92 @@
 (() => {
   'use strict';
 
+  type ThemeMode = 'auto' | 'dark' | 'light';
+  type FormatKind = 'clock' | 'short' | 'full' | 'log';
+  type InstanceHealthState = 'success' | 'warning' | 'failed' | 'pending';
+  type WindowLevel = 'ok' | 'warn' | 'err' | 'none';
+
+  interface HistoryRecord {
+    id?: string | number;
+    ping_time: string;
+    status?: string;
+  }
+
+  interface ScheduleIssue {
+    at: string;
+    error?: string;
+    retention_error?: string;
+  }
+
+  interface InstanceSnapshot {
+    id: string;
+    name?: string;
+    type?: string;
+    region?: string;
+    next_time?: string | null;
+    history?: HistoryRecord[];
+    last_status?: string;
+    error?: string;
+    schedule_issue?: string | ScheduleIssue;
+  }
+
+  interface StatusPayload {
+    timezone?: string;
+    instances?: InstanceSnapshot[];
+  }
+
+  interface ProviderMeta {
+    symbol: string;
+    cls: string;
+    engine: string;
+  }
+
+  interface CountdownResult {
+    text: string;
+    dueNow: boolean;
+  }
+
+  interface WindowStateResult {
+    text: string;
+    level: WindowLevel;
+    filled: number;
+  }
+
+  interface HistoryRowRefs {
+    item: HTMLDivElement;
+    mark: HTMLSpanElement;
+    time: HTMLSpanElement;
+    age: HTMLSpanElement;
+  }
+
+  interface CardRefs {
+    card: HTMLElement;
+    providerBadge: HTMLSpanElement;
+    title: HTMLHeadingElement;
+    meta: HTMLSpanElement;
+    statusPill: HTMLSpanElement;
+    statusText: HTMLSpanElement;
+    heartbeatRate: HTMLSpanElement;
+    heartbeatBars: HTMLDivElement;
+    barEls: HTMLDivElement[];
+    axisLeft: HTMLSpanElement;
+    axisRight: HTMLSpanElement;
+    windowValue: HTMLSpanElement;
+    windowSub: HTMLSpanElement;
+    lastValue: HTMLSpanElement;
+    lastSub: HTMLSpanElement;
+    nextCell: HTMLDivElement;
+    nextValue: HTMLSpanElement;
+    nextSegs: HTMLSpanElement[];
+    errorEl: HTMLDivElement;
+    warningEl: HTMLDivElement;
+    historyCount: HTMLSpanElement;
+    historyEmpty: HTMLDivElement;
+    historyRows: HistoryRowRefs[];
+    lastType: string;
+    inst: InstanceSnapshot | null;
+  }
+
   const DEFAULT_TIMEZONE = 'Asia/Hong_Kong';
   const POLL_MS = 10000;
   const MAX_BACKOFF_MS = 60000;
@@ -9,23 +95,23 @@
   const MAX_HISTORY = 10;
   const DUE_GRACE_MS = 2500;
   const THEME_STORAGE_KEY = 'pulse-theme';
-  const THEMES = ['auto', 'dark', 'light'];
+  const THEMES: readonly ThemeMode[] = ['auto', 'dark', 'light'];
 
   let currentTimezone = DEFAULT_TIMEZONE;
   let lastFetchMs = 0;
-  let lastInstances = [];
+  let lastInstances: InstanceSnapshot[] = [];
   let loading = false;
   let consecutiveFailures = 0;
-  let pollTimer = null;
-  let clockTimer = null;
-  let activeController = null;
-  let noticeTimer = null;
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  let clockTimer: ReturnType<typeof setInterval> | null = null;
+  let activeController: AbortController | null = null;
+  let noticeTimer: ReturnType<typeof setTimeout> | null = null;
   let sessionNewCheckins = 0;
   let initialSnapshotLoaded = false;
 
-  const latestByInstance = new Map();
-  const cardMap = new Map();
-  const formatterCache = new Map();
+  const latestByInstance = new Map<string, string>();
+  const cardMap = new Map<string, CardRefs>();
+  const formatterCache = new Map<string, Intl.DateTimeFormat>();
 
   const statusBannerEl = document.getElementById('statusBanner');
   const bannerIconUseEl = document.getElementById('bannerIconUse');
@@ -44,7 +130,11 @@
   const themeBtn = document.getElementById('themeBtn');
   const themeIconUse = document.getElementById('themeIconUse');
 
-  function createSvgIcon(symbolId, className) {
+  function isThemeMode(value: string | null): value is ThemeMode {
+    return value === 'auto' || value === 'dark' || value === 'light';
+  }
+
+  function createSvgIcon(symbolId: string, className: string): SVGSVGElement {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', className);
     svg.setAttribute('viewBox', '0 0 24 24');
@@ -55,7 +145,7 @@
     return svg;
   }
 
-  function providerInfo(rawType) {
+  function providerInfo(rawType: string | undefined): ProviderMeta {
     const type = String(rawType ?? '').toLowerCase();
     if (type === 'supabase') return { symbol: 'icon-supabase', cls: 'is-supabase', engine: 'PostgreSQL' };
     if (type === 'oracle') return { symbol: 'icon-oracle', cls: 'is-oracle', engine: 'Oracle ADB' };
@@ -63,8 +153,8 @@
     return { symbol: 'icon-db', cls: 'is-db', engine: String(rawType ?? 'Database').toUpperCase() };
   }
 
-  function applyTheme(theme) {
-    const valid = THEMES.includes(theme) ? theme : 'auto';
+  function applyTheme(theme: string): void {
+    const valid: ThemeMode = isThemeMode(theme) ? theme : 'auto';
     if (valid === 'auto') {
       document.documentElement.removeAttribute('data-theme');
     } else {
@@ -85,24 +175,25 @@
     }
   }
 
-  function initTheme() {
-    let saved = 'auto';
+  function initTheme(): void {
+    let saved: ThemeMode = 'auto';
     try {
       const stored = localStorage.getItem(THEME_STORAGE_KEY);
-      if (stored && THEMES.includes(stored)) saved = stored;
+      if (isThemeMode(stored)) saved = stored;
     } catch {
       saved = 'auto';
     }
     applyTheme(saved);
   }
 
-  function cycleTheme() {
-    const current = document.documentElement.getAttribute('data-theme') || 'auto';
-    const next = THEMES[(THEMES.indexOf(current) + 1) % THEMES.length];
+  function cycleTheme(): void {
+    const attr = document.documentElement.getAttribute('data-theme');
+    const current: ThemeMode = isThemeMode(attr) ? attr : 'auto';
+    const next = THEMES[(THEMES.indexOf(current) + 1) % THEMES.length] ?? 'auto';
     applyTheme(next);
   }
 
-  function resolveTimezone(candidate) {
+  function resolveTimezone(candidate: unknown): string {
     const tz = typeof candidate === 'string' && candidate.trim() ? candidate.trim() : DEFAULT_TIMEZONE;
     try {
       new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date());
@@ -112,11 +203,11 @@
     }
   }
 
-  function getFormatter(kind, tz) {
+  function getFormatter(kind: FormatKind, tz: string): Intl.DateTimeFormat {
     const key = `${kind}:${tz}`;
     let fmt = formatterCache.get(key);
     if (fmt) return fmt;
-    const opts = kind === 'clock'
+    const opts: Intl.DateTimeFormatOptions = kind === 'clock'
       ? { timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }
       : kind === 'short'
         ? { timeZone: tz, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }
@@ -128,7 +219,7 @@
     return fmt;
   }
 
-  function timezoneLabel(tz) {
+  function timezoneLabel(tz: string): string {
     if (tz === 'Asia/Hong_Kong') return 'HKT';
     if (tz === 'UTC') return 'UTC';
     try {
@@ -139,21 +230,26 @@
     }
   }
 
-  function formatParts(iso, kind) {
+  function formatParts(iso: string | null | undefined, kind: FormatKind): string {
     if (!iso) return '--';
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) return '--';
     const parts = getFormatter(kind, currentTimezone).formatToParts(date);
-    const map = {};
+    const map: Record<string, string> = {};
     for (const part of parts) map[part.type] = part.value;
-    const hh = map.hour === '24' ? '00' : map.hour;
-    if (kind === 'clock') return `${hh}:${map.minute}:${map.second}`;
-    if (kind === 'short') return `${map.month}-${map.day} ${hh}:${map.minute}`;
-    if (kind === 'full') return `${map.year}-${map.month}-${map.day} ${hh}:${map.minute}:${map.second}`;
-    return `${map.month}-${map.day} ${hh}:${map.minute}:${map.second}`;
+    const hh = map.hour === '24' ? '00' : (map.hour ?? '00');
+    const mm = map.minute ?? '00';
+    const ss = map.second ?? '00';
+    const mo = map.month ?? '00';
+    const dd = map.day ?? '00';
+    const yyyy = map.year ?? '0000';
+    if (kind === 'clock') return `${hh}:${mm}:${ss}`;
+    if (kind === 'short') return `${mo}-${dd} ${hh}:${mm}`;
+    if (kind === 'full') return `${yyyy}-${mo}-${dd} ${hh}:${mm}:${ss}`;
+    return `${mo}-${dd} ${hh}:${mm}:${ss}`;
   }
 
-  function formatAgo(ms, compact) {
+  function formatAgo(ms: number, compact: boolean): string {
     if (!Number.isFinite(ms)) return '--';
     const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
     if (diffSec < 60) return compact ? `${diffSec}s` : `${diffSec}s ago`;
@@ -171,7 +267,7 @@
     return remHours > 0 ? `${days}d ${remHours}h ago` : `${days}d ago`;
   }
 
-  function formatCountdown(iso, nowMs) {
+  function formatCountdown(iso: string | null | undefined, nowMs: number): CountdownResult {
     if (!iso) return { text: 'Pending', dueNow: false };
     const targetMs = Date.parse(iso);
     if (!Number.isFinite(targetMs)) return { text: '--', dueNow: false };
@@ -190,21 +286,30 @@
     return { text: remHours > 0 ? `in ${days}d ${remHours}h` : `in ${days}d`, dueNow: false };
   }
 
-  function latestPingMs(inst) {
+  function formatScheduleIssue(issue: string | ScheduleIssue): string {
+    if (typeof issue === 'string') return issue;
+    const parts = [issue.error, issue.retention_error].filter(
+      (part): part is string => typeof part === 'string' && part.trim().length > 0
+    );
+    if (parts.length > 0) return parts.join(' · ');
+    return issue.at ? `Scheduled issue at ${formatParts(issue.at, 'short')}` : 'Scheduled check-in issue';
+  }
+
+  function latestPingMs(inst: InstanceSnapshot | null | undefined): number {
     const latest = Array.isArray(inst?.history) && inst.history.length > 0 ? inst.history[0] : null;
     if (!latest?.ping_time) return Number.NaN;
     return Date.parse(latest.ping_time);
   }
 
-  function latestRecordKey(inst) {
+  function latestRecordKey(inst: InstanceSnapshot | null | undefined): string {
     const latest = Array.isArray(inst?.history) && inst.history.length > 0 ? inst.history[0] : null;
     if (!latest) return '';
     return String(latest.id || latest.ping_time || '');
   }
 
-  function instanceState(inst) {
+  function instanceState(inst: InstanceSnapshot | null | undefined): InstanceHealthState {
     const history = Array.isArray(inst?.history) ? inst.history : [];
-    const latest = history[0] || null;
+    const latest = history[0] ?? null;
     const latestStatus = String(latest?.status ?? '').toUpperCase();
     if (inst?.error || (latest && latestStatus !== 'SUCCESS')) return 'failed';
     if (inst?.schedule_issue) return 'warning';
@@ -217,7 +322,7 @@
     return latest ? 'success' : 'pending';
   }
 
-  function computeWindowState(pingMs, nowMs) {
+  function computeWindowState(pingMs: number, nowMs: number): WindowStateResult {
     if (!Number.isFinite(pingMs)) {
       return { text: '--', level: 'none', filled: 0 };
     }
@@ -227,14 +332,14 @@
     if (remainingDays <= 0) {
       return { text: 'Expired', level: 'err', filled: 0 };
     }
-    const level = remainingDays < 1 ? 'err' : remainingDays < 2 ? 'warn' : 'ok';
+    const level: WindowLevel = remainingDays < 1 ? 'err' : remainingDays < 2 ? 'warn' : 'ok';
     const text = remainingDays < 1
       ? `${Math.max(1, Math.round(remainingDays * 24))}h left`
       : `${remainingDays.toFixed(1)}d left`;
     return { text, level, filled };
   }
 
-  function computeNextBarFilled(pingMs, nextIso, nowMs) {
+  function computeNextBarFilled(pingMs: number, nextIso: string | null | undefined, nowMs: number): number {
     if (!nextIso) return 0;
     const nextMs = Date.parse(nextIso);
     if (!Number.isFinite(nextMs)) return 0;
@@ -245,18 +350,19 @@
     return Math.min(WINDOW_DAYS, Math.max(1, Math.ceil(ratio * WINDOW_DAYS)));
   }
 
-  function triggerAnimation(el, className) {
+  function triggerAnimation(el: HTMLElement | null | undefined, className: string): void {
     if (!el) return;
     el.classList.remove(className);
     void el.offsetWidth;
     el.classList.add(className);
   }
 
-  function setNotice(message, type, autoHideMs) {
+  function setNotice(message: string, type: '' | 'ok' | 'err', autoHideMs: number): void {
     if (noticeTimer) {
       clearTimeout(noticeTimer);
       noticeTimer = null;
     }
+    if (!noticeBarEl || !noticeTextEl) return;
     if (!message) {
       noticeBarEl.className = 'notice-bar is-hidden';
       noticeTextEl.textContent = '';
@@ -272,12 +378,12 @@
     }
   }
 
-  function updateGlobalBanner(instances, nowMs) {
+  function updateGlobalBanner(instances: InstanceSnapshot[], nowMs: number): void {
     const total = instances.length;
     let okCount = 0;
     let warnCount = 0;
     let errCount = 0;
-    let nearest = null;
+    let nearest: InstanceSnapshot | null = null;
     let nearestMs = Number.POSITIVE_INFINITY;
 
     for (const inst of instances) {
@@ -305,47 +411,59 @@
             ? 'is-ok'
             : 'is-warn';
 
-    statusBannerEl.className = `status-banner ${bannerState}`;
-    bannerIconUseEl.setAttribute(
-      'href',
-      bannerState === 'is-err'
-        ? '#icon-status-err'
-        : bannerState === 'is-warn'
-          ? '#icon-status-warn'
-          : '#icon-status-ok'
-    );
-
-    bannerHeadlineEl.textContent = total === 0
-      ? 'No Monitors Configured'
-      : errCount > 0
-        ? `${errCount} Monitor${errCount > 1 ? 's' : ''} Experiencing Outage`
-        : warnCount > 0
-          ? 'Degraded Performance'
-          : 'All Systems Operational';
-
-    healthyCountEl.textContent = `${okCount} / ${total} UP`;
-    healthyCountEl.className = `uptime-chip ${
-      bannerState === 'is-ok' ? 'health-ok' : bannerState === 'is-err' ? 'health-err' : 'health-warn'
-    }`;
-
-    if (sessionNewCheckins > 0) {
-      liveCheckinsEl.textContent = `+${sessionNewCheckins}`;
-      liveCheckinsEl.classList.remove('is-hidden');
-    } else {
-      liveCheckinsEl.classList.add('is-hidden');
+    if (statusBannerEl) {
+      statusBannerEl.className = `status-banner ${bannerState}`;
+    }
+    if (bannerIconUseEl) {
+      bannerIconUseEl.setAttribute(
+        'href',
+        bannerState === 'is-err'
+          ? '#icon-status-err'
+          : bannerState === 'is-warn'
+            ? '#icon-status-warn'
+            : '#icon-status-ok'
+      );
     }
 
-    if (nearest) {
-      const cd = formatCountdown(nearest.next_time, nowMs);
-      nextUpSummaryEl.textContent = `Next: ${nearest.name || nearest.id} ${cd.text} · ${formatParts(nearest.next_time, 'short')}`;
-      nextUpSummaryEl.className = cd.dueNow ? 'next-schedule hide-md due-now' : 'next-schedule hide-md';
-    } else {
-      nextUpSummaryEl.textContent = 'Schedule pending';
-      nextUpSummaryEl.className = 'next-schedule hide-md';
+    if (bannerHeadlineEl) {
+      bannerHeadlineEl.textContent = total === 0
+        ? 'No Monitors Configured'
+        : errCount > 0
+          ? `${errCount} Monitor${errCount > 1 ? 's' : ''} Experiencing Outage`
+          : warnCount > 0
+            ? 'Degraded Performance'
+            : 'All Systems Operational';
+    }
+
+    if (healthyCountEl) {
+      healthyCountEl.textContent = `${okCount} / ${total} UP`;
+      healthyCountEl.className = `uptime-chip ${
+        bannerState === 'is-ok' ? 'health-ok' : bannerState === 'is-err' ? 'health-err' : 'health-warn'
+      }`;
+    }
+
+    if (liveCheckinsEl) {
+      if (sessionNewCheckins > 0) {
+        liveCheckinsEl.textContent = `+${sessionNewCheckins}`;
+        liveCheckinsEl.classList.remove('is-hidden');
+      } else {
+        liveCheckinsEl.classList.add('is-hidden');
+      }
+    }
+
+    if (nextUpSummaryEl) {
+      if (nearest) {
+        const cd = formatCountdown(nearest.next_time, nowMs);
+        nextUpSummaryEl.textContent = `Next: ${nearest.name || nearest.id} ${cd.text} · ${formatParts(nearest.next_time, 'short')}`;
+        nextUpSummaryEl.className = cd.dueNow ? 'next-schedule hide-md due-now' : 'next-schedule hide-md';
+      } else {
+        nextUpSummaryEl.textContent = 'Schedule pending';
+        nextUpSummaryEl.className = 'next-schedule hide-md';
+      }
     }
   }
 
-  function createCard(inst) {
+  function createCard(inst: InstanceSnapshot): CardRefs {
     const card = document.createElement('article');
     card.className = 'card';
 
@@ -399,7 +517,7 @@
     const heartbeatBars = document.createElement('div');
     heartbeatBars.className = 'heartbeat-bars';
     heartbeatBars.setAttribute('aria-label', 'Recent check-in heartbeats');
-    const barEls = [];
+    const barEls: HTMLDivElement[] = [];
     for (let i = 0; i < MAX_HISTORY; i++) {
       const bar = document.createElement('div');
       bar.className = 'hb-bar';
@@ -423,13 +541,13 @@
     heartbeatSection.append(heartbeatHead, heartbeatBars, heartbeatAxis);
 
     // Interactive hover/focus inspection on heartbeat bars
-    const inspectBar = (el) => {
-      const detail = el?.dataset?.detail;
+    const inspectBar = (el: HTMLDivElement): void => {
+      const detail = el.dataset.detail;
       if (!detail) return;
       axisRight.textContent = detail;
       axisRight.className = el.dataset.err === '1' ? 'axis-right is-err' : 'axis-right is-inspecting';
     };
-    const restoreAxis = () => {
+    const restoreAxis = (): void => {
       axisRight.textContent = heartbeatBars.dataset.defaultRight || '';
       axisRight.className = 'axis-right';
     };
@@ -476,7 +594,7 @@
     const nextSegsWrap = document.createElement('div');
     nextSegsWrap.className = 'window-segs';
     nextSegsWrap.setAttribute('aria-hidden', 'true');
-    const nextSegs = [];
+    const nextSegs: HTMLSpanElement[] = [];
     for (let i = 0; i < WINDOW_DAYS; i++) {
       const seg = document.createElement('span');
       seg.className = 'window-seg';
@@ -515,7 +633,7 @@
     historyEmpty.textContent = 'No check-in receipts yet';
     historyList.appendChild(historyEmpty);
 
-    const historyRows = [];
+    const historyRows: HistoryRowRefs[] = [];
     for (let i = 0; i < MAX_HISTORY; i++) {
       const item = document.createElement('div');
       item.className = 'history-item is-hidden';
@@ -569,10 +687,11 @@
     };
   }
 
-  function updateCardDynamicTimes(refs, nowMs) {
+  function updateCardDynamicTimes(refs: CardRefs, nowMs: number): void {
     const inst = refs.inst;
     if (!inst) return;
     const history = Array.isArray(inst.history) ? inst.history : [];
+    const latest = history[0];
     const pingMs = latestPingMs(inst);
     const tz = timezoneLabel(currentTimezone);
 
@@ -588,8 +707,8 @@
     refs.windowSub.title = expiryIso ? `${formatParts(expiryIso, 'full')} ${tz}` : '';
 
     refs.lastValue.textContent = Number.isFinite(pingMs) ? formatAgo(pingMs, false) : 'None';
-    refs.lastSub.textContent = Number.isFinite(pingMs) ? formatParts(history[0].ping_time, 'short') : '--';
-    refs.lastSub.title = Number.isFinite(pingMs) ? `${formatParts(history[0].ping_time, 'full')} ${tz}` : '';
+    refs.lastSub.textContent = Number.isFinite(pingMs) && latest ? formatParts(latest.ping_time, 'short') : '--';
+    refs.lastSub.title = Number.isFinite(pingMs) && latest ? `${formatParts(latest.ping_time, 'full')} ${tz}` : '';
 
     const cd = formatCountdown(inst.next_time, nowMs);
     refs.nextValue.textContent = cd.text;
@@ -597,7 +716,10 @@
     refs.nextCell.title = inst.next_time ? `${formatParts(inst.next_time, 'full')} ${tz}` : '';
     const nextFilled = computeNextBarFilled(pingMs, inst.next_time, nowMs);
     for (let i = 0; i < WINDOW_DAYS; i++) {
-      refs.nextSegs[i].className = i < nextFilled ? 'window-seg seg-ok' : 'window-seg';
+      const seg = refs.nextSegs[i];
+      if (seg) {
+        seg.className = i < nextFilled ? 'window-seg seg-ok' : 'window-seg';
+      }
     }
 
     const defaultRight = Number.isFinite(pingMs) ? `Latest · ${formatAgo(pingMs, false)}` : 'No data';
@@ -609,15 +731,17 @@
     const count = Math.min(history.length, MAX_HISTORY);
     for (let i = 0; i < count; i++) {
       const rec = history[i];
-      const ok = String(rec?.status ?? '').toUpperCase() === 'SUCCESS';
+      const row = refs.historyRows[i];
+      if (!rec || !row) continue;
+      const ok = String(rec.status ?? '').toUpperCase() === 'SUCCESS';
       if (ok) {
         const recMs = Date.parse(rec.ping_time);
-        refs.historyRows[i].age.textContent = Number.isFinite(recMs) ? formatAgo(recMs, true) : '';
+        row.age.textContent = Number.isFinite(recMs) ? formatAgo(recMs, true) : '';
       }
     }
   }
 
-  function updateCard(refs, inst, isNewCheckin, nowMs) {
+  function updateCard(refs: CardRefs, inst: InstanceSnapshot, isNewCheckin: boolean, nowMs: number): void {
     refs.inst = inst;
     const history = Array.isArray(inst.history) ? inst.history : [];
     const state = instanceState(inst);
@@ -658,7 +782,8 @@
       if (String(r?.status ?? '').toUpperCase() === 'SUCCESS') okHits++;
     }
 
-    if (recent.length > 0) {
+    const oldest = chronological[0];
+    if (recent.length > 0 && oldest) {
       const pct = Math.round((okHits / recent.length) * 100);
       refs.heartbeatRate.textContent = `${pct}% · ${okHits}/${recent.length}`;
       refs.heartbeatRate.className = pct === 100
@@ -666,7 +791,7 @@
         : pct >= 80
           ? 'heartbeat-rate rate-warn'
           : 'heartbeat-rate rate-err';
-      refs.axisLeft.textContent = formatParts(chronological[0].ping_time, 'short');
+      refs.axisLeft.textContent = formatParts(oldest.ping_time, 'short');
     } else {
       refs.heartbeatRate.textContent = '--';
       refs.heartbeatRate.className = 'heartbeat-rate';
@@ -675,7 +800,8 @@
 
     for (let i = 0; i < MAX_HISTORY; i++) {
       const bar = refs.barEls[i];
-      const rec = i >= pad ? chronological[i - pad] : null;
+      if (!bar) continue;
+      const rec = i >= pad ? chronological[i - pad] : undefined;
       if (!rec) {
         bar.className = 'hb-bar';
         bar.removeAttribute('title');
@@ -711,7 +837,7 @@
     }
 
     if (inst.schedule_issue && !inst.error) {
-      refs.warningEl.textContent = inst.schedule_issue;
+      refs.warningEl.textContent = formatScheduleIssue(inst.schedule_issue);
       refs.warningEl.classList.remove('is-hidden');
     } else {
       refs.warningEl.textContent = '';
@@ -729,6 +855,7 @@
       refs.historyEmpty.classList.add('is-hidden');
       for (let i = 0; i < MAX_HISTORY; i++) {
         const row = refs.historyRows[i];
+        if (!row) continue;
         const rec = recent[i];
         if (!rec) {
           row.item.className = 'history-item is-hidden';
@@ -754,21 +881,22 @@
 
     if (isNewCheckin) {
       triggerAnimation(refs.card, 'card-updated');
-      if (recent.length > 0) {
-        triggerAnimation(refs.historyRows[0].item, 'history-item-new');
+      const firstRow = refs.historyRows[0];
+      if (recent.length > 0 && firstRow) {
+        triggerAnimation(firstRow.item, 'history-item-new');
       }
       triggerAnimation(refs.lastValue, 'num-bump');
     }
   }
 
-  function renderInstances(instances) {
+  function renderInstances(instances: InstanceSnapshot[]): void {
     if (loadingStateEl && loadingStateEl.parentNode === gridEl) {
       loadingStateEl.remove();
     }
 
     const nowMs = Date.now();
-    const seenIds = new Set();
-    const updatedNames = [];
+    const seenIds = new Set<string>();
+    const updatedNames: string[] = [];
 
     for (const inst of instances) {
       const id = String(inst?.id ?? '');
@@ -788,7 +916,7 @@
       if (!refs) {
         refs = createCard(inst);
         cardMap.set(id, refs);
-        gridEl.appendChild(refs.card);
+        gridEl?.appendChild(refs.card);
       }
       updateCard(refs, inst, isNewCheckin, nowMs);
     }
@@ -811,14 +939,14 @@
     }
   }
 
-  function updateClockAndTimers() {
+  function updateClockAndTimers(): void {
     const nowMs = Date.now();
     const tz = timezoneLabel(currentTimezone);
-    tzCodeEl.textContent = tz;
-    liveClockEl.textContent = formatParts(new Date(nowMs).toISOString(), 'clock');
-    clockMetaEl.title = currentTimezone;
+    if (tzCodeEl) tzCodeEl.textContent = tz;
+    if (liveClockEl) liveClockEl.textContent = formatParts(new Date(nowMs).toISOString(), 'clock');
+    if (clockMetaEl) clockMetaEl.title = currentTimezone;
 
-    if (lastFetchMs > 0) {
+    if (lastFetchMs > 0 && lastSyncEl) {
       lastSyncEl.textContent = formatAgo(lastFetchMs, false);
     }
     if (lastInstances.length > 0) {
@@ -829,7 +957,7 @@
     }
   }
 
-  function nextPollDelayMs() {
+  function nextPollDelayMs(): number {
     if (consecutiveFailures > 0) {
       return Math.min(MAX_BACKOFF_MS, POLL_MS * (2 ** Math.min(consecutiveFailures, 3)));
     }
@@ -847,7 +975,7 @@
     return POLL_MS;
   }
 
-  function clearTimers() {
+  function clearTimers(): void {
     if (pollTimer) {
       clearTimeout(pollTimer);
       pollTimer = null;
@@ -858,7 +986,7 @@
     }
   }
 
-  function scheduleNextPoll() {
+  function scheduleNextPoll(): void {
     if (pollTimer) {
       clearTimeout(pollTimer);
       pollTimer = null;
@@ -870,7 +998,7 @@
     }, nextPollDelayMs());
   }
 
-  async function fetchStatus() {
+  async function fetchStatus(): Promise<void> {
     if (loading) return;
     loading = true;
 
@@ -887,25 +1015,27 @@
       if (!response.ok) {
         throw new Error(`Status endpoint returned HTTP ${response.status}`);
       }
-      const data = await response.json();
-      if (!data || !Array.isArray(data.instances)) {
+      const data: unknown = await response.json();
+      const payload = data as StatusPayload | null;
+      if (!payload || !Array.isArray(payload.instances)) {
         throw new Error('Invalid status payload');
       }
 
-      currentTimezone = resolveTimezone(data.timezone);
+      currentTimezone = resolveTimezone(payload.timezone);
       lastFetchMs = Date.now();
       consecutiveFailures = 0;
 
-      if (!noticeBarEl.classList.contains('notice-ok')) {
+      if (noticeBarEl && !noticeBarEl.classList.contains('notice-ok')) {
         setNotice('', '', 0);
       }
 
-      renderInstances(data.instances);
+      renderInstances(payload.instances);
       updateClockAndTimers();
-    } catch (error) {
-      if (error && error.name === 'AbortError' && document.hidden) return;
+    } catch (error: unknown) {
+      const isAbort = error instanceof Error && error.name === 'AbortError';
+      if (isAbort && document.hidden) return;
       consecutiveFailures += 1;
-      const detail = error && error.name === 'AbortError'
+      const detail = isAbort
         ? 'Request timed out — retrying shortly'
         : 'Unable to reach /api/status — retrying shortly';
       setNotice(detail, 'err', 0);
@@ -917,7 +1047,7 @@
     }
   }
 
-  function startLiveLoops() {
+  function startLiveLoops(): void {
     if (!clockTimer) {
       clockTimer = setInterval(updateClockAndTimers, 1000);
     }
@@ -925,7 +1055,7 @@
     void fetchStatus();
   }
 
-  function handleVisibilityChange() {
+  function handleVisibilityChange(): void {
     if (document.hidden) {
       clearTimers();
       if (activeController) {
@@ -937,7 +1067,7 @@
     }
   }
 
-  function handlePageHide() {
+  function handlePageHide(): void {
     clearTimers();
     if (noticeTimer) {
       clearTimeout(noticeTimer);
@@ -949,7 +1079,7 @@
     }
   }
 
-  themeBtn.addEventListener('click', cycleTheme);
+  themeBtn?.addEventListener('click', cycleTheme);
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('pagehide', handlePageHide);
   window.addEventListener('online', () => {

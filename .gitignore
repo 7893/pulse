@@ -10,6 +10,7 @@ config.local.toml
 node_modules/
 .wrangler/
 dist/
+public/app.js
 coverage/
 *.log
 .DS_Store

@@ -542,7 +542,7 @@ test('dashboard static assets enforce strict CSP, fetch timeout and leak-free in
   assert.doesNotMatch(js, /\.style\./);
   assert.doesNotMatch(js, /\.innerHTML\s*=/);
   assert.ok(js.includes("String(inst.type ?? '').toUpperCase()"));
-  assert.ok(js.includes('if (loading) return;'));
+  assert.match(js, /if \(loading\)\s+return;/);
   assert.ok(js.includes('new AbortController()'));
   assert.ok(js.includes('visibilitychange'));
   assert.ok(js.includes('pagehide'));
