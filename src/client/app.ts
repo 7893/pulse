@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  type ThemeMode = 'auto' | 'dark' | 'light';
+  type ThemeMode = 'dark' | 'light';
   type FormatKind = 'clock' | 'short' | 'full' | 'log';
   type InstanceHealthState = 'success' | 'warning' | 'failed' | 'pending';
   type WindowLevel = 'ok' | 'warn' | 'err' | 'none';
@@ -95,7 +95,7 @@
   const MAX_HISTORY = 10;
   const DUE_GRACE_MS = 2500;
   const THEME_STORAGE_KEY = 'pulse-theme';
-  const THEMES: readonly ThemeMode[] = ['auto', 'dark', 'light'];
+  const THEMES: readonly ThemeMode[] = ['dark', 'light'];
 
   let currentTimezone = DEFAULT_TIMEZONE;
   let lastFetchMs = 0;
@@ -131,7 +131,7 @@
   const themeIconUse = document.getElementById('themeIconUse');
 
   function isThemeMode(value: string | null): value is ThemeMode {
-    return value === 'auto' || value === 'dark' || value === 'light';
+    return value === 'dark' || value === 'light';
   }
 
   function createSvgIcon(symbolId: string, className: string): SVGSVGElement {
@@ -154,18 +154,14 @@
   }
 
   function applyTheme(theme: string): void {
-    const valid: ThemeMode = isThemeMode(theme) ? theme : 'auto';
-    if (valid === 'auto') {
-      document.documentElement.removeAttribute('data-theme');
-    } else {
-      document.documentElement.setAttribute('data-theme', valid);
-    }
+    const valid: ThemeMode = isThemeMode(theme) ? theme : 'dark';
+    document.documentElement.setAttribute('data-theme', valid);
     if (themeIconUse) {
       themeIconUse.setAttribute('href', `#icon-theme-${valid}`);
     }
     if (themeBtn) {
-      const label = valid === 'auto' ? 'Auto' : valid === 'dark' ? 'Dark' : 'Light';
-      themeBtn.title = `Theme: ${label}`;
+      const label = valid === 'dark' ? 'Emerald TUI' : 'Amber VT220';
+      themeBtn.title = `Theme: ${label} (click to switch)`;
       themeBtn.setAttribute('aria-label', `Theme: ${label} (click to switch)`);
     }
     try {
@@ -176,20 +172,20 @@
   }
 
   function initTheme(): void {
-    let saved: ThemeMode = 'auto';
+    let saved: ThemeMode = 'dark';
     try {
       const stored = localStorage.getItem(THEME_STORAGE_KEY);
       if (isThemeMode(stored)) saved = stored;
     } catch {
-      saved = 'auto';
+      saved = 'dark';
     }
     applyTheme(saved);
   }
 
   function cycleTheme(): void {
     const attr = document.documentElement.getAttribute('data-theme');
-    const current: ThemeMode = isThemeMode(attr) ? attr : 'auto';
-    const next = THEMES[(THEMES.indexOf(current) + 1) % THEMES.length] ?? 'auto';
+    const current: ThemeMode = isThemeMode(attr) ? attr : 'dark';
+    const next = THEMES[(THEMES.indexOf(current) + 1) % THEMES.length] ?? 'dark';
     applyTheme(next);
   }
 
